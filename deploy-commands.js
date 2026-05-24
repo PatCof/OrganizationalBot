@@ -2,7 +2,9 @@ import {REST, Routes} from 'discord.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
+import { pathToFileURL } from 'node:url';
 
+dotenv.config();
 const commands = [];
 
 const folderPath = path.join(import.meta.dirname, 'commands');
@@ -17,6 +19,8 @@ for (const folder of commandFolder){
         const fileUrl = pathToFileURL(filePath).href;
         const commandModule  = await import(fileUrl);
         const command = commandModule.default;
+        console.log(command.data);
+        console.log(command.execute);
         if('data' in command && 'execute' in command){
             commands.push(command.data.toJSON());
         }else{
@@ -26,12 +30,12 @@ for (const folder of commandFolder){
 };
 
 
-const rest = new REST().setToken(process.env.DISCORDTOKEN);
+const rest = new REST().setToken(process.env.DISCORD_TOKEN);
 
 (async ()=>{
     try {
 		console.log(`Started refreshing ${commands.length} application (/) commands.`);
-        const data = await rest.put(Routes.applicationCommands(clientId), { body: commands });
+        const data = await rest.put(Routes.applicationCommands(process.env.clientId), { body: commands });
 
     }catch(error){
         console.error(error);

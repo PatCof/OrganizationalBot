@@ -1,4 +1,4 @@
-import {Client, Events, GatewayIntentBits, ChannelType} from 'discord.js';
+import {Client, Collection, Events, GatewayIntentBits, ChannelType, MessageFlags} from 'discord.js';
 import dotenv from 'dotenv';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,7 +10,7 @@ dotenv.config();
 
 const serviceAccountAuth = new JWT({
     email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
-    key: process.env.GOOGLE_PRIVATE_KEY,
+    key: process.env.GOOGLE_PRIVATE_KEY.replace(/\\n/g, '\n'),
     scopes: ['https://www.googleapis.com/auth/spreadsheets'], 
 });
 
@@ -36,7 +36,7 @@ client.once(Events.ClientReady, (readyClient) => {
     console.log(`Organizational Discord Bot activated! Logged In as ${readyClient.user.tag}`);
 });
 
-client.on(Events.Interaction, async (interaction)=> {
+client.on(Events.InteractionCreate, async (interaction)=> {
     if (!interaction.isChatInputCommand()) return;
     console.log(interaction);
     const command = interaction.client.commands.get(interaction.commandName);
@@ -48,13 +48,17 @@ client.on(Events.Interaction, async (interaction)=> {
 
     try{
         if(interaction.commandName === 'organize'){
+            await interaction.deferReply({
+                flags: MessageFlags.Ephemeral
+            });
             const link = interaction.options.getString('link');
-            console.log(link);
 
             const guildId = interaction.guildId;
             const guild = await client.guilds.fetch(guildId);
             const channelsCollections = await guild.channels.fetch();
-            const channelList = channelsCollections.map((c) => c.type =='GUILD_TEXT');
+            const channelList = channelsCollections
+                .filter(c => c?.type === ChannelType.GuildText)
+                .map(c => c.name);
 
             if(checkLink(link)){
                 const spreadsheetId = findId(link);
@@ -62,25 +66,44 @@ client.on(Events.Interaction, async (interaction)=> {
 
                 await file.loadInfo();
                 command.execute(interaction);        
-                file.sheetsById.forEach((sheet, index)=> {
-                    const currentSheet = sheet[index];
-                    const rows = currentSheet.getRows();
-                    if(rows){
-                        rows.forEach((rowData)=>{
-                            const channelNameIndex = rowData.findIndex(subArray => subArray.includes(channelList[0]));
-                            const textIndex = rowData.findIndex(subArray => !subArray.includes(channelList[0]));                   
-                        
-                            const channel = guild.channels.cache.find(c => c.name === rowData[channelNameIndex]);
-                            if (channel){
-                                channel.send(rowData[textIndex]);
-                            }else{
-                                console.log('Channel Not Found!');
-                            }
+                for (const currentSheet of Object.values(file.sheetsById)) {
 
-                        });
+                const rows = await currentSheet.getRows();
+
+                for (const row of rows) {
+
+                    const data = row.toObject();
+
+                    const channelName = data.channel;
+                    const message = data.message;
+
+                    if (!channelName || !message) {
+                        console.log('Missing channel or message');
+                        continue;
                     }
-                    currentSheet.clear();
-                });
+
+                    const channel = guild.channels.cache.find(
+                        c =>
+                            c.type === ChannelType.GuildText &&
+                            c.name === channelName
+                    );
+
+                    if (channel) {
+                        await channel.send(message);
+                    } else {
+                        console.log(`Channel "${channelName}" not found`);
+                    }
+                }
+                    await currentSheet.loadHeaderRow();
+                    const headers = currentSheet.headerValues;
+
+                    await currentSheet.clear(); // wipes everything
+                    await currentSheet.setHeaderRow(headers); // restore headers              
+            }   
+                
+                await interaction.editReply({
+                    content: 'Organization completed!'
+                });                
             }else{
                 await interaction.followUp({
                     content: 'Error! Invalid link was provided!',
@@ -88,7 +111,6 @@ client.on(Events.Interaction, async (interaction)=> {
                 });
             }
         }
-        await command.execute(interaction);
     }catch (error){
         console.error(error);
         if (interaction.replied || interaction.deferred){
@@ -104,8 +126,6 @@ client.on(Events.Interaction, async (interaction)=> {
         }
     }
 
-
-
 });
 
 client.commands = new Collection();
@@ -115,9 +135,9 @@ const commandFolder = fs.readdirSync(foldersPath);
 
 for (const folder of commandFolder){
     const commandPath = path.join(foldersPath, folder);
-    const commandFile = path.readdirSync(commandPath).filter((file) => file.endsWith('.js'));
+    const commandFile = fs.readdirSync(commandPath).filter((file) => file.endsWith('.js'));
     for (const file of commandFile){
-        const filePath = path.join(commandFile, file);
+        const filePath = path.join(commandPath, file);
         const fileUrl = pathToFileURL(filePath).href;
         const commandModule = await import(fileUrl);
         const command = commandModule.default;
